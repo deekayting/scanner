@@ -293,12 +293,22 @@ $('pvDel').onclick = () => {
 
 // ---------------------------------------------------------------- camera
 const video = $('camVideo'), ov = $('camOverlay'), octx = ov.getContext('2d');
-const CONSTRAINTS = [
-  { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
-  { video: { facingMode: 'environment' }, audio: false },
-  { video: true, audio: false },
-];
-const cam = { open: false, stream: null, track: null, quad: null, shots: [], loop: 0, detecting: false, miss: 0, torch: false, startId: 0 };
+// Ask for 4:3, the camera sensor's own shape. A 16:9 request (e.g. 1920x1080) makes the
+// phone cut a strip out of the middle of the sensor, which looks ~1.33x zoomed in
+// when the phone is held upright, even at zoom 1x.
+const FULL_SENSOR = { aspectRatio: { ideal: 4 / 3 }, width: { ideal: 1920 }, height: { ideal: 1440 } };
+const LENS_KEY = 'cameraLens';
+const savedLens = () => { try { return localStorage.getItem(LENS_KEY) || ''; } catch (e) { return ''; } };
+function camConstraints(deviceId) {
+  const id = deviceId || savedLens(), list = [];
+  if (id) list.push({ video: { deviceId: { exact: id }, ...FULL_SENSOR }, audio: false });
+  list.push(
+    { video: { facingMode: { ideal: 'environment' }, ...FULL_SENSOR }, audio: false },
+    { video: { facingMode: 'environment' }, audio: false },
+    { video: true, audio: false });
+  return list;
+}
+const cam = { open: false, stream: null, track: null, quad: null, shots: [], loop: 0, detecting: false, miss: 0, torch: false, startId: 0, lenses: [], tries: [] };
 const small = document.createElement('canvas');
 
 function camErrorMsg(e) {
@@ -316,7 +326,8 @@ function camErrorMsg(e) {
 function openCamera() {
   if (!env.secure || !env.camApi) { lastErr.camera = 'no secure context / no mediaDevices'; notice(camErrorMsg(null), true); return; }
   const id = ++cam.startId;
-  const first = navigator.mediaDevices.getUserMedia(CONSTRAINTS[0]);
+  cam.tries = camConstraints();
+  const first = navigator.mediaDevices.getUserMedia(cam.tries[0]);
   cam.open = true;
   $('cam').classList.add('on');
   $('camMsg').hidden = false; $('camMsg').textContent = 'Starting camera…';
@@ -327,9 +338,9 @@ function openCamera() {
 async function startStream(first, id) {
   let s = null, err = null;
   try { s = await first; } catch (e) { err = e; }
-  for (let i = 1; !s && i < CONSTRAINTS.length; i++) {
+  for (let i = 1; !s && i < cam.tries.length; i++) {
     if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) break;
-    try { s = await navigator.mediaDevices.getUserMedia(CONSTRAINTS[i]); err = null; } catch (e) { err = e; }
+    try { s = await navigator.mediaDevices.getUserMedia(cam.tries[i]); err = null; } catch (e) { err = e; }
   }
   if (id !== cam.startId || !cam.open) { if (s) s.getTracks().forEach(t => t.stop()); return; }
   if (!s) {
@@ -353,8 +364,45 @@ async function startStream(first, id) {
   $('torchBtn').hidden = !caps.torch;
   cam.torch = false; updateTorch();
   setupZoom(caps);
+  setupLenses();
   clearTimeout(cam.loop); detectLoop();
 }
+
+// ---------------------------------------------------------------- lens choice
+// Phones with several back cameras don't always give websites the main one.
+// List them (names are readable once camera permission is granted) and let the user switch.
+function lensName(label, i) {
+  const l = label || '';
+  if (/ultra/i.test(l)) return 'Ultra wide';
+  if (/tele/i.test(l)) return 'Tele';
+  if (/triple/i.test(l)) return 'Triple';
+  if (/dual wide/i.test(l)) return 'Dual wide';
+  if (/dual/i.test(l)) return 'Dual';
+  if (/wide|back camera$/i.test(l)) return 'Wide';
+  return `Lens ${i + 1}`;
+}
+async function setupLenses() {
+  let devs = [];
+  try { devs = await navigator.mediaDevices.enumerateDevices(); } catch (e) { /* ignore */ }
+  cam.lenses = devs.filter(d => d.kind === 'videoinput' && d.deviceId && !/front|user|facetime|selfie/i.test(d.label));
+  const cur = cam.track && cam.track.getSettings ? cam.track.getSettings().deviceId : '';
+  const i = cam.lenses.findIndex(d => d.deviceId === cur);
+  const b = $('lensBtn');
+  b.hidden = cam.lenses.length < 2;
+  b.textContent = i >= 0 ? lensName(cam.lenses[i].label, i) : 'Lens';
+}
+$('lensBtn').onclick = () => {
+  if (cam.lenses.length < 2) return;
+  const cur = cam.track ? cam.track.getSettings().deviceId : '';
+  const next = cam.lenses[(cam.lenses.findIndex(d => d.deviceId === cur) + 1) % cam.lenses.length];
+  try { localStorage.setItem(LENS_KEY, next.deviceId); } catch (e) { /* private mode */ }
+  const id = ++cam.startId;
+  stopStream();
+  cam.quad = null;
+  $('camMsg').hidden = false; $('camMsg').textContent = 'Switching lens…';
+  cam.tries = camConstraints(next.deviceId);
+  startStream(navigator.mediaDevices.getUserMedia(cam.tries[0]), id);
+};
 function stopStream() {
   clearTimeout(cam.loop);
   if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
@@ -550,7 +598,8 @@ document.addEventListener('visibilitychange', () => {
   else if (cam.open && !cam.stream) {
     const id = ++cam.startId;
     $('camMsg').hidden = false; $('camMsg').textContent = 'Starting camera…';
-    startStream(navigator.mediaDevices.getUserMedia(CONSTRAINTS[0]), id);
+    cam.tries = camConstraints();
+    startStream(navigator.mediaDevices.getUserMedia(cam.tries[0]), id);
   }
 });
 window.addEventListener('pagehide', () => { if (cam.stream) stopStream(); });
@@ -577,7 +626,10 @@ async function diagText() {
     `Secure context (HTTPS): ${env.secure}`,
     `Camera API: ${env.camApi}`,
     `Camera permission: ${perm}`,
-    `Camera running: ${!!cam.stream}${cam.track ? ` (${cam.track.getSettings().width}x${cam.track.getSettings().height})` : ''}`,
+    `Camera running: ${!!cam.stream}${cam.track ? ` (${cam.track.getSettings().width}x${cam.track.getSettings().height}, aspect ${(cam.track.getSettings().width / cam.track.getSettings().height).toFixed(2)})` : ''}`,
+    `Camera in use: ${cam.track ? (cam.track.label || 'unnamed') : '-'}`,
+    `Back cameras: ${cam.lenses.length ? cam.lenses.map((d, i) => `${i + 1}) ${d.label || 'unnamed'}`).join('; ') : 'unknown (open the camera first)'}`,
+    `Camera zoom range: ${cam.track && cam.track.getCapabilities && cam.track.getCapabilities().zoom ? JSON.stringify(cam.track.getCapabilities().zoom) : 'none'}${cam.track && cam.track.getSettings().zoom != null ? `, now ${cam.track.getSettings().zoom}` : ''}`,
     `ImageCapture: ${'ImageCapture' in window}`,
     `Zoom: ${zoom.hw ? `camera ${zoom.min}-${zoom.max}` : 'digital 1-4'}, now ${zoom.value == null ? '-' : zoom.value.toFixed(1) + 'x'}`,
     `PDF page orientation: ${orientation}`,

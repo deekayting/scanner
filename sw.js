@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION whenever you change any app file, so phones pick up the update.
-const VERSION = 'scanner-v2';
+const VERSION = 'scanner-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'core.js', 'manifest.json',
   'icon-192.png', 'icon-512.png', 'maskable-512.png', 'apple-touch-icon.png'];
 const ENGINE = /opencv\.js$/;
