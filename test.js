@@ -45,5 +45,22 @@ const { orderQuad, detectQuad, warpQuad, docFilter, makePdf } = require('./core.
   const offs = [...pdf.slice(xref).matchAll(/(\d{10}) 00000 n/g)].map(m => +m[1]);
   offs.forEach((o, i) => assert.ok(pdf.slice(o).startsWith(`${i + 1} 0 obj`), `xref entry ${i + 1}`));
 
+  // page orientation: one portrait scan (100x140) and one landscape scan (140x100)
+  const P = '595.28 841.89', L = '841.89 595.28';
+  const expect = { auto: [P, L], portrait: [P, P], landscape: [L, L] };
+  for (const [mode, sizes] of Object.entries(expect)) {
+    const doc = Buffer.from(makePdf([{ jpg, w: 100, h: 140 }, { jpg, w: 140, h: 100 }], mode)).toString('latin1');
+    const boxes = [...doc.matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)].map(m => `${m[1]} ${m[2]}`);
+    assert.deepStrictEqual(boxes, sizes, `${mode}: MediaBox`);
+    const cms = [...doc.matchAll(/q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm/g)].map(m => m.slice(1).map(Number));
+    cms.forEach(([w, h, x, y], i) => {
+      const [PW, PH] = sizes[i].split(' ').map(Number), img = i ? [140, 100] : [100, 140];
+      assert.ok(x >= -0.01 && y >= -0.01 && x + w <= PW + 0.01 && y + h <= PH + 0.01, `${mode} p${i + 1}: image inside page`);
+      assert.ok(Math.abs(w / h - img[0] / img[1]) < 0.01, `${mode} p${i + 1}: not stretched`);
+      assert.ok(Math.abs(w - PW) < 0.02 || Math.abs(h - PH) < 0.02, `${mode} p${i + 1}: fills one side`);
+      assert.ok(Math.abs(x - (PW - w) / 2) < 0.02 && Math.abs(y - (PH - h) / 2) < 0.02, `${mode} p${i + 1}: centred`);
+    });
+  }
+
   console.log('core.js: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -77,7 +77,16 @@ function docFilter(cv, src) { // shadow removal: divide by the blurred paper col
   return out;
 }
 
-function makePdf(pages) { // pages: [{jpg: Uint8Array, w, h}] -> Uint8Array, each image fitted to A4 portrait
+// A4 page size in points for one image. orientation: 'portrait' | 'landscape' | 'auto'
+// (auto = landscape when the scan is wider than tall).
+function pageSize(w, h, orientation) {
+  const land = orientation === 'landscape' || (orientation !== 'portrait' && w > h);
+  return land ? [841.89, 595.28] : [595.28, 841.89];
+}
+
+// pages: [{jpg: Uint8Array, w, h}] -> Uint8Array. Each image is centred and fitted
+// (never stretched) on an A4 page of the chosen orientation.
+function makePdf(pages, orientation = 'portrait') {
   const enc = new TextEncoder(), parts = [], offs = [];
   let len = 0;
   const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
@@ -87,11 +96,12 @@ function makePdf(pages) { // pages: [{jpg: Uint8Array, w, h}] -> Uint8Array, eac
     if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); }
     put('endobj\n');
   };
-  const PW = 595.28, PH = 841.89, n = pages.length;
+  const n = pages.length;
   put('%PDF-1.4\n');
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   obj(2, `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>`);
   pages.forEach((p, i) => {
+    const [PW, PH] = pageSize(p.w, p.h, orientation);
     const id = 3 + i * 3, s = Math.min(PW / p.w, PH / p.h), w = p.w * s, h = p.h * s;
     const cs = enc.encode(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${((PW - w) / 2).toFixed(2)} ${((PH - h) / 2).toFixed(2)} cm /Im Do Q`);
     obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
@@ -106,4 +116,4 @@ function makePdf(pages) { // pages: [{jpg: Uint8Array, w, h}] -> Uint8Array, eac
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { orderQuad, detectQuad, warpQuad, docFilter, makePdf };
+if (typeof module !== 'undefined') module.exports = { orderQuad, detectQuad, warpQuad, docFilter, makePdf, pageSize };

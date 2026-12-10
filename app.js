@@ -121,6 +121,17 @@ function pagesChanged() { drawGrid(); schedulePdf(); }
 // built ahead of time, whenever pages change, and the tap handler shares it at once.
 const ready = { pdf: null, ver: 0, building: false };
 let pdfTimer = 0;
+
+// Page orientation for the PDF: auto | portrait | landscape, remembered on this device.
+const ORIENTS = ['auto', 'portrait', 'landscape'];
+let orientation = 'auto';
+try { const o = localStorage.getItem('pdfOrientation'); if (ORIENTS.includes(o)) orientation = o; } catch (e) { /* private mode */ }
+$('orient').value = orientation;
+$('orient').onchange = e => {
+  orientation = ORIENTS.includes(e.target.value) ? e.target.value : 'auto';
+  try { localStorage.setItem('pdfOrientation', orientation); } catch (err) { /* private mode */ }
+  schedulePdf(); // rebuild now so Share stays instant
+};
 function schedulePdf() {
   ready.ver++; ready.pdf = null; updateShareUi();
   clearTimeout(pdfTimer);
@@ -132,7 +143,7 @@ async function buildPdf() {
   try {
     const list = await Promise.all(pages.map(async p => ({ jpg: new Uint8Array(await p.jpg.arrayBuffer()), w: p.w, h: p.h })));
     if (v !== ready.ver) return;
-    ready.pdf = new File([makePdf(list)], `Scan ${stamp()}.pdf`, { type: 'application/pdf', lastModified: Date.now() });
+    ready.pdf = new File([makePdf(list, orientation)], `Scan ${stamp()}.pdf`, { type: 'application/pdf', lastModified: Date.now() });
   } catch (e) { console.error(e); toast('Could not build the PDF.'); }
   finally { if (v === ready.ver) { ready.building = false; updateShareUi(); } }
 }
@@ -341,6 +352,7 @@ async function startStream(first, id) {
   const caps = cam.track && cam.track.getCapabilities ? cam.track.getCapabilities() : {};
   $('torchBtn').hidden = !caps.torch;
   cam.torch = false; updateTorch();
+  setupZoom(caps);
   clearTimeout(cam.loop); detectLoop();
 }
 function stopStream() {
@@ -348,6 +360,7 @@ function stopStream() {
   if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
   cam.stream = cam.track = null; video.srcObject = null;
   $('shutter').disabled = true;
+  $('zoomBar').hidden = true; // the zoom level itself is kept for the next start
   octx.clearRect(0, 0, ov.width, ov.height);
 }
 function closeCamera(silent) {
@@ -404,30 +417,105 @@ function toCanvasInto(c, src, max) {
   return c;
 }
 
-async function grabFrame() {
-  const vw = video.videoWidth, vh = video.videoHeight;
+// ---------------------------------------------------------------- zoom
+// Hardware zoom when the camera offers it (track capability), otherwise digital zoom:
+// the preview is scaled with CSS and the shot is cropped to the same visible area.
+const zoom = { hw: null, min: 1, max: 4, step: 0.1, value: null, applying: false, pending: null };
+function setupZoom(caps) {
+  const z = caps && caps.zoom && caps.zoom.max > caps.zoom.min ? caps.zoom : null;
+  zoom.hw = z;
+  if (z) { zoom.min = z.min; zoom.max = z.max; zoom.step = z.step || 0.1; }
+  else { zoom.min = 1; zoom.max = 4; zoom.step = 0.1; }
+  const s = $('zoomSlider');
+  s.min = zoom.min; s.max = zoom.max; s.step = zoom.step;
+  $('zoom1').hidden = !(zoom.min <= 1 && zoom.max >= 1);
+  $('zoom2').hidden = !(zoom.min <= 2 && zoom.max >= 2);
+  $('zoomBar').hidden = false;
+  // first start: 1x (or the lowest the camera allows); later: keep the user's level
+  setZoom(zoom.value == null ? Math.max(1, zoom.min) : zoom.value, true);
+}
+function setZoom(v, force) {
+  v = Math.min(zoom.max, Math.max(zoom.min, Math.round(v / zoom.step) * zoom.step));
+  if (!force && v === zoom.value) return;
+  zoom.value = v;
+  $('zoomSlider').value = v;
+  $('zoomVal').textContent = `${v.toFixed(1)}x`;
+  $('zoom1').setAttribute('aria-pressed', Math.abs(v - 1) < 0.05);
+  $('zoom2').setAttribute('aria-pressed', Math.abs(v - 2) < 0.05);
+  const scale = zoom.hw ? '' : `scale(${v})`;
+  video.style.transform = ov.style.transform = scale;
+  if (zoom.hw && cam.track) applyHwZoom(v);
+}
+function applyHwZoom(v) { // one applyConstraints at a time; the latest value wins
+  if (zoom.applying) { zoom.pending = v; return; }
+  zoom.applying = true;
+  cam.track.applyConstraints({ advanced: [{ zoom: v }] }).catch(e => { lastErr.camera = 'zoom: ' + errText(e); })
+    .finally(() => { zoom.applying = false; if (zoom.pending != null && cam.track) { const p = zoom.pending; zoom.pending = null; applyHwZoom(p); } });
+}
+$('zoomSlider').oninput = e => setZoom(+e.target.value);
+$('zoom1').onclick = () => setZoom(1);
+$('zoom2').onclick = () => setZoom(2);
+// two-finger pinch on the preview
+const pinch = { pts: new Map(), d0: 0, z0: 1 };
+const pdist = () => { const [a, b] = [...pinch.pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+$('camView').addEventListener('pointerdown', e => {
+  if (e.target.closest('#zoomBar')) return;
+  pinch.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch.pts.size === 2) { pinch.d0 = pdist(); pinch.z0 = zoom.value || 1; }
+});
+$('camView').addEventListener('pointermove', e => {
+  if (!pinch.pts.has(e.pointerId)) return;
+  pinch.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch.pts.size === 2 && pinch.d0 > 0) setZoom(pinch.z0 * pdist() / pinch.d0);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach(t => $('camView').addEventListener(t, e => { pinch.pts.delete(e.pointerId); if (pinch.pts.size < 2) pinch.d0 = 0; }));
+
+// Part of the video frame the user can see, as fractions (0..1) cut from each side.
+function visibleCrop() {
+  if (zoom.hw || !zoom.value || zoom.value <= 1) return { x: 0, y: 0 };
+  const b = videoBox(), r = b.r, cw = ov.clientWidth * r, ch = ov.clientHeight * r, z = zoom.value;
+  return { x: Math.max(0, (1 - cw / (z * b.w)) / 2), y: Math.max(0, (1 - ch / (z * b.h)) / 2) };
+}
+
+async function grabFrame(crop) {
+  const vw = video.videoWidth, vh = video.videoHeight, va = vw / vh;
+  let src = video, sw = vw, sh = vh, bmp = null;
   if (cam.track && 'ImageCapture' in window) {
     try {
       const ic = new ImageCapture(cam.track);
       const blob = await Promise.race([ic.takePhoto(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))]);
-      if (blob && blob.size) return blob;
+      if (blob && blob.size) { bmp = await createImageBitmap(blob); src = bmp; sw = bmp.width; sh = bmp.height; }
     } catch (e) { /* fall back to the video frame */ }
   }
-  const k = Math.min(1, MAX_SIDE * 1.5 / Math.max(vw, vh)), c = document.createElement('canvas');
-  c.width = Math.round(vw * k); c.height = Math.round(vh * k);
-  c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+  // A full-sensor photo is often 4:3 while the preview is 16:9: cut it to the preview's shape.
+  let x = 0, y = 0, w = sw, h = sh;
+  if (Math.abs(sw / sh - va) > 0.01) {
+    if (sw / sh > va) { w = sh * va; x = (sw - w) / 2; } else { h = sw / va; y = (sh - h) / 2; }
+  }
+  // then the digital-zoom crop
+  x += w * crop.x; w *= 1 - 2 * crop.x; y += h * crop.y; h *= 1 - 2 * crop.y;
+  const k = Math.min(1, MAX_SIDE * 1.5 / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+  if (bmp && bmp.close) bmp.close();
   const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+  const out = { blob: b, aspect: c.width / c.height };
   c.width = c.height = 0;
-  return b;
+  return out;
 }
 $('shutter').onclick = async () => {
   if (!cam.stream || $('shutter').disabled) return;
   $('shutter').disabled = true;
   const f = $('camFlash'); f.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on')));
   if (navigator.vibrate) navigator.vibrate(30);
-  const quad = cam.quad ? cam.quad.map(v => ({ ...v })) : null, aspect = video.videoWidth / video.videoHeight;
+  const crop = visibleCrop();
+  // live outline is in full-frame coordinates: move it into the cropped frame
+  const quad = cam.quad ? cam.quad.map(v => ({
+    x: Math.min(1, Math.max(0, (v.x - crop.x) / (1 - 2 * crop.x))),
+    y: Math.min(1, Math.max(0, (v.y - crop.y) / (1 - 2 * crop.y))),
+  })) : null;
   try {
-    const blob = await grabFrame();
+    const { blob, aspect } = await grabFrame(crop);
     if (!blob) throw new Error('empty frame');
     const file = new File([blob], `shot-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' });
     cam.shots.push({ file, quad, aspect });
@@ -468,7 +556,6 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { if (cam.stream) stopStream(); });
 
 $('camBtn').onclick = openCamera;
-$('camBtn2').onclick = openCamera;
 
 // Open straight into the camera when permission was already given.
 if (env.secure && env.camApi && navigator.permissions && navigator.permissions.query) {
@@ -492,6 +579,8 @@ async function diagText() {
     `Camera permission: ${perm}`,
     `Camera running: ${!!cam.stream}${cam.track ? ` (${cam.track.getSettings().width}x${cam.track.getSettings().height})` : ''}`,
     `ImageCapture: ${'ImageCapture' in window}`,
+    `Zoom: ${zoom.hw ? `camera ${zoom.min}-${zoom.max}` : 'digital 1-4'}, now ${zoom.value == null ? '-' : zoom.value.toFixed(1) + 'x'}`,
+    `PDF page orientation: ${orientation}`,
     `navigator.share: ${env.shareApi}`,
     `Can share PDF files: ${canFile}`,
     `Installed (standalone): ${standalone}`,
@@ -523,5 +612,5 @@ if ('serviceWorker' in navigator && env.secure) {
 
 drawGrid(); updateShareUi();
 // Small hook for automated tests and debugging.
-window.__scanner = { pages, addFiles, get pdf() { return ready.pdf; }, get cv() { return CV; }, engineReady, cam };
+window.__scanner = { pages, addFiles, get pdf() { return ready.pdf; }, get cv() { return CV; }, engineReady, cam, zoom, setZoom };
 })();

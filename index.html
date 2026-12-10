@@ -45,7 +45,8 @@ main{max-width:1240px;margin:auto;padding:8px max(4vw,16px) 48px}
 #empty svg{width:100%;max-height:46vh}
 #empty h2{font-size:26px;line-height:1.15;margin:0 0 8px}
 #empty p{color:var(--mute);margin:0 0 6px;max-width:42ch}
-#empty .btn{margin-top:10px}
+.sel{gap:6px;padding:0 4px 0 12px;font-weight:600}
+.sel select{font:600 16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:42px;border:0;background:transparent;color:var(--ink);padding:0 6px;cursor:pointer}
 @media(max-width:600px){#empty{grid-template-columns:1fr}#empty svg{max-height:30vh}#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .sheet{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;z-index:10}
@@ -68,8 +69,14 @@ main{max-width:1240px;margin:auto;padding:8px max(4vw,16px) 48px}
 /* camera */
 #cam{background:#000;color:#fff}
 #cam .top button{background:rgba(255,255,255,.14);border-color:transparent;color:#fff}
-#camView{position:relative;flex:1;min-height:0;overflow:hidden}
-#camVideo,#camOverlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#camView{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none}
+/* contain: the preview shows the whole frame, so the shot matches what you see */
+#camVideo,#camOverlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform-origin:50% 50%}
+#zoomBar{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.55);border-radius:24px;padding:4px 12px;width:min(420px,calc(100% - 24px))}
+#zoomBar button{min-width:44px;min-height:44px;padding:0 8px;border-radius:22px;background:transparent;border:0;color:#fff;font-size:15px}
+#zoomBar button[aria-pressed=true]{background:#fff;color:#000}
+#zoomBar input{flex:1;min-height:44px;accent-color:#fff}
+#zoomVal{min-width:44px;text-align:right;font-size:15px;font-variant-numeric:tabular-nums}
 #camOverlay{pointer-events:none}
 #camFlash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 #camFlash.on{opacity:.85;transition:none}
@@ -105,6 +112,13 @@ main{max-width:1240px;margin:auto;padding:8px max(4vw,16px) 48px}
     <label class="btn" id="picBtn">Photos<input id="pic" type="file" accept="image/*" multiple></label>
     <button id="shareBtn" disabled>Share PDF</button>
     <button id="dlBtn" disabled>Download PDF</button>
+    <label class="btn sel" for="orient">Pages
+      <select id="orient" aria-label="Page orientation">
+        <option value="auto">Auto</option>
+        <option value="portrait">Portrait</option>
+        <option value="landscape">Landscape</option>
+      </select>
+    </label>
     <button id="diagBtn" aria-label="Diagnostics">ⓘ</button>
   </div>
 </header>
@@ -133,7 +147,6 @@ main{max-width:1240px;margin:auto;padding:8px max(4vw,16px) 48px}
       <h2>Snap a page, or pick photos you already took.</h2>
       <p>Edges are found automatically. Drag the corners if they're off, then share or save one A4 PDF.</p>
       <p>No ads, no watermark, no account. Photos stay on this device.</p>
-      <button class="pri" id="camBtn2">Start camera</button>
     </div>
   </section>
   <div id="grid"></div>
@@ -147,6 +160,12 @@ main{max-width:1240px;margin:auto;padding:8px max(4vw,16px) 48px}
     <div id="camFlash"></div>
     <div id="camChip" hidden></div>
     <div id="camMsg" hidden></div>
+    <div id="zoomBar" hidden>
+      <button id="zoom1" aria-label="Zoom 1x">1x</button>
+      <button id="zoom2" aria-label="Zoom 2x">2x</button>
+      <input id="zoomSlider" type="range" min="1" max="4" step="0.1" value="1" aria-label="Zoom">
+      <span id="zoomVal">1.0x</span>
+    </div>
   </div>
   <div class="shut">
     <button id="shots" aria-label="Pages taken"><span id="shotCount"></span></button>
